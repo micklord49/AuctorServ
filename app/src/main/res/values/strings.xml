@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">AuctorServ</string>
+    <string name="server_running">Server Running</string>
+    <string name="server_stopped">Server Stopped</string>
+    <string name="notification_channel_name">AuctorServ API Server</string>
+    <string name="notification_channel_desc">Keeps the OpenAI-compatible API server running</string>
+    <string name="notification_title">AuctorServ is running</string>
+    <string name="notification_text">OpenAI API accessible on local network</string>
+    <string name="tab_server">Server</string>
+    <string name="tab_models">Models</string>
+</resources>
