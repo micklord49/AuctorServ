@@ -16,6 +16,7 @@ import io.ktor.server.engine.ApplicationEngine
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.statuspages.StatusPages
+import io.ktor.server.request.path
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondText
@@ -57,12 +58,14 @@ class ApiServer(private val llmManager: LlmManager) {
             configureServer()
         }.start(wait = false)
         Log.i(TAG, "Server started on port $port")
+        ServerLogger.log("Server started on port $port")
     }
 
     fun stop() {
         engine?.stop(gracePeriodMillis = 1_000, timeoutMillis = 2_000)
         engine = null
         Log.i(TAG, "Server stopped")
+        ServerLogger.log("Server stopped")
     }
 
     // ── Ktor application ───────────────────────────────────────────────────────
@@ -76,8 +79,18 @@ class ApiServer(private val llmManager: LlmManager) {
         }
 
         install(StatusPages) {
+            status(HttpStatusCode.NotFound) { call, _ ->
+                val path = call.request.path()
+                Log.w(TAG, "Unknown route: $path")
+                ServerLogger.log("404 $path")
+                call.respond(
+                    HttpStatusCode.NotFound,
+                    ErrorResponse(ErrorDetail(message = "Unknown route: $path", type = "invalid_request_error"))
+                )
+            }
             exception<Throwable> { call, cause ->
                 Log.e(TAG, "Unhandled error", cause)
+                ServerLogger.log("ERROR ${cause.message}")
                 call.respond(
                     HttpStatusCode.InternalServerError,
                     ErrorResponse(ErrorDetail(message = cause.message ?: "Internal server error"))
@@ -88,11 +101,13 @@ class ApiServer(private val llmManager: LlmManager) {
         routing {
             // ── Health probe ───────────────────────────────────────────────────
             get("/health") {
+                ServerLogger.log("GET /health")
                 call.respondText("ok")
             }
 
             // ── List models ────────────────────────────────────────────────────
             get("/v1/models") {
+                ServerLogger.log("GET /v1/models")
                 val loadedId = llmManager.getLoadedModelId()
                 val models = if (loadedId != null) {
                     listOf(
@@ -112,15 +127,18 @@ class ApiServer(private val llmManager: LlmManager) {
 
             // ── Chat completions ───────────────────────────────────────────────
             post("/v1/chat/completions") {
+                ServerLogger.log("POST /v1/chat/completions")
                 call.handleChatRequest()
             }
 
             // Alias for Vercel AI SDK and some other tools that expect /v1/completions or /v1/responses
             post("/v1/completions") {
+                ServerLogger.log("POST /v1/completions")
                 call.handleChatRequest()
             }
 
             post("/v1/responses") {
+                ServerLogger.log("POST /v1/responses")
                 call.handleChatRequest()
             }
         }

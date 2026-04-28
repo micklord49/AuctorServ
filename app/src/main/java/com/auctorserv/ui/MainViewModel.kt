@@ -12,6 +12,7 @@ import com.auctorserv.data.DownloadStatus
 import com.auctorserv.data.ModelInfo
 import com.auctorserv.data.ModelRepository
 import com.auctorserv.data.ModelState
+import com.auctorserv.server.ServerLogger
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -70,7 +71,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _modelLoadState = MutableStateFlow(ModelLoadState())
     val modelLoadState: StateFlow<ModelLoadState> = _modelLoadState.asStateFlow()
+    // ── Server request log ──────────────────────────────────────────────────
 
+    val serverLog: StateFlow<List<String>> = ServerLogger.entries
+
+    fun clearServerLog() = ServerLogger.clear()
     // ── HuggingFace token ──────────────────────────────────────────────────────
 
     private val prefs = application.getSharedPreferences("auctorserv", Context.MODE_PRIVATE)
