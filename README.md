@@ -1,11 +1,12 @@
 # AuctorServ
 
-AuctorServ is an Android app that runs a local OpenAI-compatible LLM inference server directly on your device. It lets you download and manage on-device language models, then exposes them over a local HTTP API so that any OpenAI-compatible client (such as Open WebUI, Continue, or your own code) can talk to them — no cloud, no API key, no internet required after the model is downloaded.
+AuctorServ is an Android app that runs a local LLM inference server directly on your device, compatible with both the OpenAI and Anthropic APIs. It lets you download and manage on-device language models, then exposes them over a local HTTP API so that any OpenAI- or Anthropic-compatible client (such as Open WebUI, Continue, or your own code) can talk to them — no cloud, no API key, no internet required after the model is downloaded.
 
 ## Features
 
 - **OpenAI-compatible REST API** — drop-in replacement for `https://api.openai.com` pointed at your device's local IP
-- **Streaming support** — Server-Sent Events (SSE) streaming for chat completions
+- **Anthropic-compatible REST API** — drop-in replacement for `https://api.anthropic.com`, supports the Messages API including the top-level `system` prompt and multi-part content blocks
+- **Streaming support** — Server-Sent Events (SSE) streaming for both OpenAI and Anthropic endpoints
 - **Multiple inference backends** — MediaPipe LLM Inference (`.task` files) and LiteRT-LM (`.litertlm` files, e.g. Gemma 4)
 - **Model manager** — browse, download, and switch between models from within the app
 - **Runs as a foreground service** — keeps the server alive while the screen is off
@@ -16,13 +17,18 @@ AuctorServ is an Android app that runs a local OpenAI-compatible LLM inference s
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/v1/models` | List downloaded models |
-| `POST` | `/v1/chat/completions` | Chat completions (streaming and non-streaming) |
+| `POST` | `/v1/chat/completions` | OpenAI chat completions (streaming and non-streaming) |
+| `POST` | `/v1/completions` | Alias for `/v1/chat/completions` |
+| `POST` | `/v1/responses` | Alias for `/v1/chat/completions` |
+| `GET` | `/anthropic` | Anthropic API root (returns 200 — prevents client probe 404s) |
+| `POST` | `/anthropic/v1/messages` | Anthropic Messages API (streaming and non-streaming) |
 | `GET` | `/health` | Health probe |
 
 ### Example request
 
+**OpenAI**
 ```bash
-curl http://<device-ip>:8080/v1/chat/completions \
+curl http://<device-ip>:1234/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
     "model": "gemma-4-e2b-it",
@@ -30,6 +36,21 @@ curl http://<device-ip>:8080/v1/chat/completions \
     "stream": false
   }'
 ```
+
+**Anthropic**
+```bash
+curl http://<device-ip>:1234/anthropic/v1/messages \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gemma-4-e2b-it",
+    "system": "You are a helpful assistant.",
+    "messages": [{"role": "user", "content": "Hello!"}],
+    "max_tokens": 512,
+    "stream": false
+  }'
+```
+
+Point Anthropic-compatible clients at `http://<device-ip>:1234/anthropic` as their base URL.
 
 ## Supported Models
 
@@ -57,8 +78,14 @@ For gated models (e.g. some Gemma variants) you will need a [HuggingFace access 
 Open the project in Android Studio and build normally, or from the command line:
 
 ```bash
+# Debug build
 ./gradlew assembleDebug
+
+# Release build
+./gradlew assembleRelease
 ```
+
+The release APK is output to `app/build/outputs/apk/release/`.
 
 ## Tech Stack
 

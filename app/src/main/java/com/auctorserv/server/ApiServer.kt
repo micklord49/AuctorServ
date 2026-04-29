@@ -38,6 +38,8 @@ private const val TAG = "ApiServer"
  *   GET  /v1/models                 – list downloaded (loaded) models
  *   POST /v1/chat/completions       – chat, optional SSE streaming
  *   GET  /health                    – health probe
+ *   GET  /anthropic                 – Anthropic API root (avoids 404 from client probes)
+ *   POST /anthropic/v1/messages     – Anthropic Messages API, optional SSE streaming
  */
 class ApiServer(private val llmManager: LlmManager) {
 
@@ -141,6 +143,17 @@ class ApiServer(private val llmManager: LlmManager) {
                 ServerLogger.log("POST /v1/responses")
                 call.handleChatRequest()
             }
+
+            // ── Anthropic Messages API ─────────────────────────────────────────
+            get("/anthropic") {
+                ServerLogger.log("GET /anthropic")
+                call.respondText("{\"type\":\"https://docs.anthropic.com/\"}", ContentType.Application.Json)
+            }
+
+            post("/anthropic/v1/messages") {
+                ServerLogger.log("POST /anthropic/v1/messages")
+                call.handleAnthropicRequest()
+            }
         }
     }
 
@@ -181,7 +194,156 @@ class ApiServer(private val llmManager: LlmManager) {
         }
     }
 
-    // ── Streaming (SSE) ────────────────────────────────────────────────────────
+    // ── Anthropic handler ─────────────────────────────────────────────────────
+
+    private suspend fun io.ktor.server.application.ApplicationCall.handleAnthropicRequest() {
+        val request = try {
+            receive<AnthropicMessagesRequest>()
+        } catch (e: Exception) {
+            respond(
+                HttpStatusCode.BadRequest,
+                ErrorResponse(ErrorDetail(message = "Invalid request body: ${e.message}", type = "invalid_request_error"))
+            )
+            return
+        }
+
+        if (!llmManager.isModelLoaded) {
+            respond(
+                HttpStatusCode.ServiceUnavailable,
+                ErrorResponse(ErrorDetail(message = "No model is currently loaded. Use the AuctorServ app to load a model.", type = "model_not_found"))
+            )
+            return
+        }
+
+        // Build message list, injecting system prompt as first message if present
+        val rawMessages = buildList {
+            if (!request.system.isNullOrEmpty()) {
+                add(PromptFormatter.ChatMessage(role = "system", content = request.system))
+            }
+            request.messages.forEach {
+                add(PromptFormatter.ChatMessage(role = it.role, content = it.content.anthropicContentText()))
+            }
+        }
+
+        val prompt = PromptFormatter.format(
+            messages = rawMessages,
+            modelId = llmManager.getLoadedModelId() ?: request.model
+        )
+
+        val messageId = "msg_${UUID.randomUUID().toString().replace("-", "").take(24)}"
+        val created = System.currentTimeMillis() / 1000
+
+        if (request.stream) {
+            handleAnthropicStreamingResponse(request, prompt, rawMessages, messageId, created)
+        } else {
+            handleAnthropicBlockingResponse(request, prompt, rawMessages, messageId, created)
+        }
+    }
+
+    // ── Anthropic streaming (SSE) ──────────────────────────────────────────────
+
+    private suspend fun io.ktor.server.application.ApplicationCall.handleAnthropicStreamingResponse(
+        request: AnthropicMessagesRequest,
+        prompt: String,
+        rawMessages: List<PromptFormatter.ChatMessage>,
+        messageId: String,
+        created: Long
+    ) {
+        response.headers.append(HttpHeaders.ContentType, "text/event-stream; charset=utf-8")
+        response.headers.append(HttpHeaders.CacheControl, "no-cache")
+        response.headers.append(HttpHeaders.Connection, "keep-alive")
+        response.headers.append("X-Accel-Buffering", "no")
+
+        val serializer = Json { encodeDefaults = true }
+        val promptTokens = (prompt.length / 4).coerceAtLeast(1)
+
+        respondTextWriter(contentType = ContentType.Text.EventStream) {
+            // message_start
+            val startEvent = AnthropicMessageStartEvent(
+                message = AnthropicStreamMessage(
+                    id = messageId,
+                    model = request.model,
+                    usage = AnthropicUsage(inputTokens = promptTokens, outputTokens = 0)
+                )
+            )
+            write("event: message_start\ndata: ${serializer.encodeToString(startEvent)}\n\n")
+            flush()
+
+            // content_block_start
+            val blockStart = AnthropicContentBlockStartEvent(
+                contentBlock = AnthropicContentBlockObj()
+            )
+            write("event: content_block_start\ndata: ${serializer.encodeToString(blockStart)}\n\n")
+
+            // ping
+            write("event: ping\ndata: ${serializer.encodeToString(AnthropicPingEvent())}\n\n")
+            flush()
+
+            // Token stream → content_block_delta events
+            var outputTokens = 0
+            llmManager.generateFlow(prompt, rawMessages)
+                .catch { e ->
+                    Log.e(TAG, "Anthropic generation error", e)
+                    val errJson = serializer.encodeToString(
+                        ErrorResponse(ErrorDetail(message = e.message ?: "Generation failed"))
+                    )
+                    write("data: $errJson\n\n")
+                    flush()
+                }
+                .collect { token ->
+                    outputTokens++
+                    val deltaEvent = AnthropicContentBlockDeltaEvent(
+                        delta = AnthropicTextDelta(text = token)
+                    )
+                    write("event: content_block_delta\ndata: ${serializer.encodeToString(deltaEvent)}\n\n")
+                    flush()
+                }
+
+            // content_block_stop
+            write("event: content_block_stop\ndata: ${serializer.encodeToString(AnthropicContentBlockStopEvent())}\n\n")
+
+            // message_delta
+            val messageDelta = AnthropicMessageDeltaEvent(
+                delta = AnthropicStopDelta(),
+                usage = AnthropicDeltaUsage(outputTokens = outputTokens)
+            )
+            write("event: message_delta\ndata: ${serializer.encodeToString(messageDelta)}\n\n")
+
+            // message_stop
+            write("event: message_stop\ndata: ${serializer.encodeToString(AnthropicMessageStopEvent())}\n\n")
+            flush()
+        }
+    }
+
+    // ── Anthropic blocking (non-streaming) ────────────────────────────────────
+
+    private suspend fun io.ktor.server.application.ApplicationCall.handleAnthropicBlockingResponse(
+        request: AnthropicMessagesRequest,
+        prompt: String,
+        rawMessages: List<PromptFormatter.ChatMessage>,
+        messageId: String,
+        created: Long
+    ) {
+        val sb = StringBuilder()
+        llmManager.generateFlow(prompt, rawMessages)
+            .catch { e -> throw e }
+            .collect { token -> sb.append(token) }
+
+        val responseText = sb.toString()
+        val promptTokens = (prompt.length / 4).coerceAtLeast(1)
+        val outputTokens = (responseText.length / 4).coerceAtLeast(0)
+
+        respond(
+            AnthropicMessagesResponse(
+                id = messageId,
+                content = listOf(AnthropicTextBlock(text = responseText)),
+                model = request.model,
+                usage = AnthropicUsage(inputTokens = promptTokens, outputTokens = outputTokens)
+            )
+        )
+    }
+
+    // ── OpenAI streaming (SSE) ────────────────────────────────────────────────
 
     private suspend fun io.ktor.server.application.ApplicationCall.handleStreamingResponse(
         request: ChatCompletionRequest,
